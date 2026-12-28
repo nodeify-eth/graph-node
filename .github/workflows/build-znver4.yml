@@ -1,0 +1,99 @@
+name: Build znver4 image
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Git ref to build (tag, branch, or SHA). Empty uses the current workflow commit.
+        type: string
+        default: v0.45.0
+        required: false
+      tag:
+        description: Optional image tag override. -znver4 is appended when missing.
+        type: string
+        default: ""
+        required: false
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Check out source and set image tag
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          ref="${INPUT_REF}"
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            ref="${GITHUB_REF_NAME}"
+          elif [ -z "${ref}" ]; then
+            ref="${GITHUB_SHA}"
+          fi
+          ref="${ref#refs/tags/}"
+          ref="${ref#refs/heads/}"
+          if ! git rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1; then
+            git fetch --no-tags origin "${ref}" || true
+          fi
+          if ! git rev-parse --verify "${ref}^{commit}" >/dev/null 2>&1; then
+            git fetch --no-tags https://github.com/graphprotocol/graph-node.git "refs/tags/${ref}:refs/tags/${ref}" \
+              || git fetch --no-tags https://github.com/graphprotocol/graph-node.git "${ref}"
+          fi
+          git checkout --detach "${ref}"
+          if ! grep -q 'EXTRA_RUSTFLAGS' docker/Dockerfile; then
+            sed -i '/AS graph-node-build$/a ARG EXTRA_RUSTFLAGS=""' docker/Dockerfile
+            sed -i 's/RUSTFLAGS="-g -C force-frame-pointers=yes"/RUSTFLAGS="-g -C force-frame-pointers=yes ${EXTRA_RUSTFLAGS}"/' docker/Dockerfile
+          fi
+          grep -q 'EXTRA_RUSTFLAGS' docker/Dockerfile
+          short_sha="$(git rev-parse --short=7 HEAD)"
+          name_ref="${ref}"
+          if [ "${GITHUB_EVENT_NAME}" != "push" ] && [ -z "${INPUT_REF}" ]; then
+            name_ref="${GITHUB_REF_NAME}"
+          fi
+          image_tag="${INPUT_TAG}"
+          if [ -z "${image_tag}" ]; then
+            if [[ "${name_ref}" == v[0-9]* ]]; then
+              image_tag="${name_ref}"
+            else
+              image_tag="${name_ref}-${short_sha}"
+            fi
+          fi
+          image_tag="$(printf '%s' "${image_tag}" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g')"
+          case "${image_tag}" in
+            *-znver4) ;;
+            *) image_tag="${image_tag}-znver4" ;;
+          esac
+          echo "IMAGE_TAG=${image_tag}" >> "${GITHUB_ENV}"
+          echo "Building ${ref} as ghcr.io/nodeify-eth/graph-node:${image_tag}"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+
+      - uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: graph-node
+          platforms: linux/amd64
+          push: true
+          tags: ghcr.io/nodeify-eth/graph-node:${{ env.IMAGE_TAG }}
+          build-args: EXTRA_RUSTFLAGS=-C target-cpu=znver4
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

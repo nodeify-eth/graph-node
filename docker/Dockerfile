@@ -19,13 +19,14 @@ ARG COMMIT_SHA=unknown
 ARG REPO_NAME=unknown
 ARG BRANCH_NAME=unknown
 ARG TAG_NAME=unknown
+ARG EXTRA_RUSTFLAGS=""
 
 ADD . /graph-node
 
 RUN apt-get update && apt-get install -y cmake protobuf-compiler
 
 RUN cd /graph-node \
-    && RUSTFLAGS="-g -C force-frame-pointers=yes" cargo build --release --package graph-node \
+    && RUSTFLAGS="-g -C force-frame-pointers=yes ${EXTRA_RUSTFLAGS}" cargo build --release --package graph-node \
     && cp target/release/graph-node /usr/local/bin/graph-node \
     && cp target/release/graphman /usr/local/bin/graphman \
     && cargo clean \
